@@ -4,6 +4,8 @@ Can you recognise the accent of a new speaker (Persian, Italian or Chinese) afte
 
 Group project for Statistical Machine Learning, Sapienza University of Rome, 2026. We compared two methods. **I planned the roadmap for both and built the first, Bayesian covariance shrinkage, which gave the best result.** Team: Salahshour, Bonnani, Qian, Rabbani.
 
+**Built with:** Python, NumPy, SciPy, scikit-learn, PyTorch, wav2vec2
+
 ## Results
 
 Tested on 12 speakers we recorded ourselves (4 per accent), none of them in the training data. Mean ± std over 5 random draws of training speakers:
@@ -39,21 +41,53 @@ The curve uses archive speakers that were also used for tuning, so it measures t
 
 I planned the roadmap for both methods and built Method 1.
 
-**The roadmap.** Both methods answer the same problem, too few samples for the number of dimensions, from opposite sides. Method 1 estimates the covariance and stabilises it with a prior. Method 2 avoids estimating it and works with similarities between samples. Testing both on the same speakers shows which strategy suits this little data.
+### The roadmap
 
-**The problem in Method 1.** A Gaussian classifier needs the inverse of each accent's covariance. Even after PCA, that is about 45,000 values to estimate from a few hundred windows, and for Italian and Persian the matrix is still singular.
+Both methods answer the same problem, too few samples for the number of dimensions, from opposite sides. Method 1 estimates the covariance and stabilises it with a prior. Method 2 avoids estimating it and works with similarities between samples. Testing both on the same speakers shows which strategy suits this little data.
 
-**The idea.** A mean can be estimated from little data, but a covariance cannot. So each accent keeps its own mean, and its covariance is pulled toward the one measured on native-English speech, following the Inverse-Wishart conjugate prior:
+### The statistical problem
+
+A Gaussian classifier needs the inverse of each accent's covariance. With `N` windows, a sample covariance has rank at most `N − 1`, so in 768 dimensions no accent covariance can be inverted:
+
+| Speech | Windows | Covariance rank |
+|---|---|---|
+| Chinese | 324 | 323 / 768 |
+| Italian | 259 | 258 / 768 |
+| Persian | 224 | 223 / 768 |
+| Native English (prior) | 6649 | 766 / 768 |
+
+PCA to 300 dimensions makes the English covariance full rank, but not the accents. There are still about 45,000 values to estimate per accent, and the Italian and Persian matrices remain singular.
+
+### The model
+
+A mean can be estimated from little data, but a covariance cannot. So each accent keeps its own mean, and its covariance is pulled toward the native-English one, following the Inverse-Wishart conjugate prior:
 
 ```
-Σ_accent = λ Σ_English + (1 − λ) S_accent,    λ = ν / (ν + N)
+Σ_c = λ_c Σ_English + (1 − λ_c) S_c,    λ_c = ν / (ν + N_c)
 ```
 
-`S_accent` is the sample covariance, `N` the number of windows and `ν` the strength of the prior. The assumption is that accented and native speakers vary in similar ways, even if their averages differ.
+`S_c` is the sample covariance of accent `c`. The prior strength `ν` acts like 1200 extra windows of English speech. Each window is then assigned to the accent with the lowest score (quadratic discriminant analysis):
 
-**What I found.** The best setting was `ν = 1200`, which makes each covariance 79 to 84% prior. The data mainly tells the model where an accent sits, and the prior supplies its shape.
+```
+score_c(x) = (x − μ_c)ᵀ Σ_c⁻¹ (x − μ_c) + log|Σ_c| − 2 log P(c)
+```
 
-**What I built.** The [Method 1 classifier](src/accent_clf/models/shrinkage.py), the tuning of PCA size, prior strength and number of speakers, and the experiment above that tests the prior.
+The three terms are distance to the accent, volume of its distribution, and how common it is.
+
+### Design decisions
+
+| Part | What I did | Why |
+|---|---|---|
+| Prior | Covariance of 579 native-English speakers | All speakers are speaking English, so their voices should vary in similar ways even if the averages differ |
+| PCA | Fitted on native-English speech only | Prior and accents share one basis, and no accent data shapes it |
+| [Computation](src/accent_clf/models/shrinkage.py) | One Cholesky factorisation per accent, never an explicit inverse | It gives both the distance and the log-determinant, and stays numerically stable |
+| Decision | Average the window probabilities of each speaker | Windows from one speaker overlap, so counting them separately would overstate the evidence |
+
+### What the experiments showed
+
+- **The prior does most of the work.** At `ν = 1200` each covariance is 79 to 84% prior. The accent data mainly sets the location, and English speech supplies the shape.
+- **Dimension matters.** Accuracy rises from 0.417 with 30 PCA components to 0.783 with 300, then levels off at 0.73 to 0.76. Too few components lose the accent signal.
+- **Prior strength hardly matters in this range.** Between `ν = 500` and `ν = 1500`, accuracy stays within 0.742 to 0.758, so the result does not depend on a lucky setting.
 
 ## Limitations
 
